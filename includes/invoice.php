@@ -247,7 +247,7 @@ class Invoice {
                 : ($cause instanceof MintUnusableException ? $cause->getMintUrl() : null);
             throw new MintQuoteFailedException(
                 'Failed to get mint quote from all configured mints. ' .
-                'Last error: ' . ($cause ? $cause->getMessage() : 'Unknown'),
+                'Cause: ' . ($cause ? $cause->getMessage() : 'Unknown'),
                 $causeMint,
                 $cause
             );
@@ -1409,13 +1409,21 @@ class Invoice {
             $all = is_array($all) ? $all : [];
             $entry = is_array($all[$mintUrl] ?? null) ? $all[$mintUrl] : [];
             $sameReason = ($entry['reason'] ?? null) === $refusal->getReason();
-            $all[$mintUrl] = [
+            $next = [
                 'reason' => $refusal->getReason(),
                 'since' => $sameReason ? (int)($entry['since'] ?? time()) : time(),
                 'last' => time(),
                 'via' => $via,
                 'dismissed' => $sameReason && !empty($entry['dismissed']),
             ];
+            // Every checkout passes here while the mint is skipped: write only when
+            // something the notice shows changed, or to refresh a stale 'last'.
+            if ($entry !== [] && $sameReason && ($entry['via'] ?? null) === $via
+                && (bool)($entry['dismissed'] ?? false) === $next['dismissed']
+                && time() - (int)($entry['last'] ?? 0) < 600) {
+                return;
+            }
+            $all[$mintUrl] = $next;
             Config::set($key, $all);
         } catch (Throwable $ignored) {
             // Best effort, like the checkout-failure record.
@@ -1445,8 +1453,21 @@ class Invoice {
         $notices = [];
         foreach (Database::fetchAll('SELECT id, name, mint_url FROM stores' . ($storeId ? ' WHERE id = ?' : ''),
             $storeId ? [$storeId] : []) as $store) {
-            $all = Config::get('skipped_mints_' . $store['id']);
-            foreach (is_array($all) ? $all : [] as $mintUrl => $entry) {
+            $key = 'skipped_mints_' . $store['id'];
+            $all = Config::get($key);
+            $all = is_array($all) ? $all : [];
+            // A mint the store no longer uses (removed, or switched away from) is not
+            // being skipped any more: drop it from the record, not just from the list.
+            $configured = array_map(fn($u) => rtrim((string)$u, '/'), Config::getStoreAllMintUrls((string)$store['id']));
+            $kept = array_filter($all, fn($mintUrl) => in_array(rtrim((string)$mintUrl, '/'), $configured, true),
+                ARRAY_FILTER_USE_KEY);
+            if (count($kept) !== count($all)) {
+                try {
+                    $kept === [] ? Config::delete($key) : Config::set($key, $kept);
+                } catch (Throwable $ignored) {
+                }
+            }
+            foreach ($kept as $mintUrl => $entry) {
                 if (!is_array($entry) || !empty($entry['dismissed'])) {
                     continue;
                 }

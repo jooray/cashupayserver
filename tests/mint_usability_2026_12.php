@@ -271,6 +271,27 @@ check(str_contains($alertText, "backup mint $demo of \"Down shop\" is being skip
     'and names the backup as the test mint');
 // The dashboard and alerts read records without mint_url (written before this) as the main mint.
 
+// Repeated checkouts do not rewrite the record each time (only a stale 'last' is refreshed).
+$row = Config::get('skipped_mints_' . $downStore);
+$recent = time() - 60;
+$row[$demo]['last'] = $recent;
+Config::set('skipped_mints_' . $downStore, $row);
+freshRequest();
+try { Invoice::create($downStore, ['amount' => 21, 'currency' => 'sat']); } catch (Throwable $e) {}
+check(Config::get('skipped_mints_' . $downStore)[$demo]['last'] === $recent, 'an unchanged notice is not rewritten');
+$row[$demo]['last'] = time() - 700;
+Config::set('skipped_mints_' . $downStore, $row);
+freshRequest();
+try { Invoice::create($downStore, ['amount' => 21, 'currency' => 'sat']); } catch (Throwable $e) {}
+check(Config::get('skipped_mints_' . $downStore)[$demo]['last'] >= time() - 5, 'but a stale one is refreshed');
+
+// The operator removes the refused backup: its notice goes, record included.
+foreach (Config::getStoreBackupMints($downStore) as $b) {
+    Config::removeStoreBackupMint((int)$b['id']);
+}
+check(Invoice::skippedMintNotices($downStore) === [], 'a mint the store no longer uses is no longer reported as skipped');
+check(Config::get('skipped_mints_' . $downStore) === null, 'and its entry is dropped from the stored record');
+
 echo "A store's mint that moves to keysets v3 only\n";
 $v3Store = 'store_v';
 $moving = startMint('moving');

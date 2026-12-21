@@ -353,9 +353,19 @@ check(str_contains($body, 'from a newer version of CashuPayServer') && str_conta
 check(str_contains($body, 'larger than this hosting accepts') && str_contains($body, 'upload_max_filesize'),
     'a file over the upload limit: explained, with a message for the hosting provider');
 file_put_contents($tooBig, str_repeat('y', 1024 * 1024), FILE_APPEND);
-[, $body] = $restore($owner, $body, $tooBig);
-check(str_contains($body, 'larger than this hosting accepts') && !str_contains($body, 'session expired'),
-    'a request over post_max_size too, not "your session expired"');
+[$overCode, $overBody] = $restore($owner, $body, $tooBig);
+// Some PHP versions' built-in server (php -S; PHP 8.6 does) answer a body over
+// post_max_size with their own 413 before any script runs, so setup.php is never reached
+// here. Production PHP-FPM runs the script, and DataFolder::postTooLarge() explains it;
+// that answer is what this step checks wherever the test server lets the request through.
+$builtinServer413 = $overCode === 413 && !str_contains($overBody, 'CashuPayServer') && !str_contains($overBody, 'session expired');
+check($builtinServer413
+    || (str_contains($overBody, 'larger than this hosting accepts') && !str_contains($overBody, 'session expired')),
+    'a request over post_max_size too, not "your session expired"'
+    . ($builtinServer413 ? ' (refused by the built-in server itself with 413)' : ''));
+if (!$builtinServer413) {
+    $body = $overBody;
+}
 check($inNew("echo Database::fetchOne('SELECT COUNT(*) AS n FROM stores')['n'];") === '0', 'nothing was restored by the refusals');
 
 [, $body] = $restore($owner, $body, $backup);
