@@ -16,6 +16,7 @@ require_once __DIR__ . '/includes/payment_request.php';
 require_once __DIR__ . '/includes/locks.php';
 require_once __DIR__ . '/includes/security.php';
 require_once __DIR__ . '/includes/urls.php';
+require_once __DIR__ . '/includes/mint_helpers.php';
 require_once __DIR__ . '/cashu-wallet-php/CashuWallet.php';
 
 // Do NOT import Cashu\PaymentRequest here: it would shadow the application's own global
@@ -367,6 +368,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             // The shop's wallet is still being restored and cannot take payments yet.
             // Refuse before claiming, with words the payer can act on (REL-06).
             throw new ReceiveRefusal('This shop cannot accept ecash payments at the moment. Your ecash has not been taken; please try again later or pay another way.');
+        }
+        // New payments only: a mint that says its money is not real (NUT-06 demo) or
+        // offers this unit only on keysets v3. Refused before anything is claimed.
+        if (MintHelpers::walletProblem($wallet) !== null) {
+            throw new ReceiveRefusal('This shop cannot accept ecash from this mint at the moment. Your ecash has not been taken; please pay another way.');
+        }
+        // Ecash on a keysets v3 keyset cannot be checked or swapped by this server: refuse
+        // it before the request is bound to it or the mint is asked anything.
+        foreach ($parsed->proofs as $proof) {
+            if (\Cashu\Keyset::isV3Id($proof->id)) {
+                throw new ReceiveRefusal('This shop cannot accept this ecash: it uses a newer key type (keysets v3) that the shop\'s software does not support yet. Your ecash has not been taken; please pay another way.');
+            }
         }
         $wallet->resolveShortKeysetIds($parsed->proofs);
         $secrets = array_map(fn($p) => $p->secret, $parsed->proofs);
@@ -872,6 +885,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         // it is) must not leave rows behind for requests nobody can pay.
         $wallet = new Wallet($mintUrl, $unit);
         $wallet->loadMint();
+        // No new payment request against a test mint or a keysets-v3-only mint.
+        $problem = MintHelpers::walletProblem($wallet);
+        if ($problem !== null) {
+            error_log('CashuPayServer: payment request refused for store ' . $storeId . ': ' . $problem->getMessage());
+            throw new Exception('This shop cannot accept ecash payments at the moment. Please pay another way.');
+        }
 
         $stored = PaymentRequest::create($storeId, $amount, $unit, $mintUrl, $memo);
 

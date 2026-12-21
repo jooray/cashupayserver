@@ -1760,6 +1760,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     if (!$test['success']) {
                         throw new Exception('Cannot connect to mint: ' . $test['error']);
                     }
+                    // A test mint or a keysets-v3-only mint is refused now, not at the
+                    // first payment.
+                    MintHelpers::assertMintUsable($mintUrl, $mintUnit);
                 }
 
                 // Generate seed phrase if not provided
@@ -1881,6 +1884,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 if (isset($_POST['mint_unit'])) {
                     $updates['mint_unit'] = $_POST['mint_unit'];
+                }
+                // A new mint or unit must be able to take payments: refuse a test mint or
+                // a keysets-v3-only one here rather than at the first checkout. Only on an
+                // actual change: saving other settings (a payout address, say) must keep
+                // working for a store whose current mint became unusable, so its money can
+                // still be moved out.
+                $checkUrl = (string)($updates['mint_url'] ?? $store['mint_url'] ?? '');
+                $checkUnit = strtolower((string)($updates['mint_unit'] ?? $store['mint_unit'] ?? 'sat'));
+                if ($checkUrl !== ''
+                    && (rtrim($checkUrl, '/') !== rtrim((string)($store['mint_url'] ?? ''), '/')
+                        || $checkUnit !== strtolower((string)($store['mint_unit'] ?? 'sat')))) {
+                    MintHelpers::assertMintUsable($checkUrl, $checkUnit);
                 }
                 if (isset($_POST['seed_phrase'])) {
                     $updates['seed_phrase'] = $_POST['seed_phrase'];
@@ -3033,6 +3048,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         . "so it could not take over when your main mint is down. Choose a mint that supports {$label}."
                     );
                 }
+                // Same rule as a main mint: no test mint, no keysets-v3-only mint.
+                MintHelpers::assertMintUsable($mintUrl, $unit);
 
                 $id = Config::addStoreBackupMint($storeId, $mintUrl, $unit, $priority);
                 $backupWarning = null;
@@ -3080,6 +3097,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     if (!$mint) {
                         throw new Exception('Backup mint not found');
                     }
+                    MintHelpers::assertMintUsable((string)$mint['mint_url'], (string)$mint['unit']);
                     $recovery = Invoice::advanceStoreRecovery(
                         $mint['store_id'],
                         10.0,
@@ -6225,12 +6243,17 @@ $isWp = Urls::isWordPress();
                     mint: `your payment service (${f.mint}) did not answer`,
                     prices: 'the Bitcoin price could not be confirmed by two price sources',
                     setting_up: 'payments were still being set up with your payment service',
+                    demo: `your payment service (${f.mint}) now says it is a test service whose money is not real`,
+                    keyset_v3: `your payment service (${f.mint}) only offers a newer key type (keysets v3) that CashuPayServer does not support yet`,
                 }[f.reason] || `of an error: ${f.detail}`;
+                const needsNewMint = f.reason === 'demo' || f.reason === 'keyset_v3';
                 items.push(`Customers of "${f.store}" could not pay with Bitcoin ${f.count === 1 ? 'once' : f.count + ' times'}`
                     + ` between ${when(f.since)} and ${when(f.last)}, because ${why}. `
                     + (f.reason === 'mint'
                         ? 'It resumes by itself when the service answers again; if this lasts more than a day, add a backup mint under Store settings.'
-                        : 'It resumes by itself; this note goes away with the next successful payment.'));
+                        : needsNewMint
+                            ? 'This does not fix itself: choose another mint for this store under Store settings. The money you already hold there stays in your balance and can still be withdrawn.'
+                            : 'It resumes by itself; this note goes away with the next successful payment.'));
             }
 
             for (const r of (diag.payoutReminders || [])) {

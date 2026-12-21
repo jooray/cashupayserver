@@ -19,6 +19,11 @@
  *   POST /__control/rotate {}                — deactivate current keyset
  *                                              (final_expiry = now + 1 day)
  *                                              and activate a fresh one
+ *   POST /__control/demo {"enabled": bool}   — NUT-06 `demo: true` in /v1/info
+ *   POST /__control/v3 {"only": bool}        — announce the keysets v3 example keyset of
+ *                                              NUT-02 (BLS12-381 keys; this mock cannot
+ *                                              sign for it), and with "only" deactivate
+ *                                              every other keyset
  */
 
 declare(strict_types=1);
@@ -219,6 +224,28 @@ if ($uri === '/__control/rotate' && $method === 'POST') {
     respond(['ok' => true, 'active_keyset' => $fresh['id']]);
 }
 
+if ($uri === '/__control/demo' && $method === 'POST') {
+    $state['demo'] = (bool)($body['enabled'] ?? false);
+    save_state($state);
+    respond(['ok' => true, 'demo' => $state['demo']]);
+}
+
+if ($uri === '/__control/v3' && $method === 'POST') {
+    $example = json_decode((string)file_get_contents(
+        dirname(__DIR__) . '/cashu-wallet-php/tests/fixtures/nut02-keyset-v3-example.json'), true)['keyset'];
+    if (!empty($body['only'])) {
+        foreach ($state['keysets'] as $id => $keyset) {
+            $state['keysets'][$id]['active'] = false;
+        }
+    }
+    $state['keysets'][$example['id']] = [
+        'id' => $example['id'], 'generation' => 0, 'active' => true, 'final_expiry' => null,
+        'privkeys' => [], 'pubkeys' => $example['keys'],
+    ];
+    save_state($state);
+    respond(['ok' => true, 'v3' => $example['id']]);
+}
+
 // --- Cashu API ----------------------------------------------------------
 if ($uri === '/v1/info') {
     respond([
@@ -235,7 +262,7 @@ if ($uri === '/v1/info') {
             ]],
             '20' => ['supported' => true],
         ],
-    ]);
+    ] + (!empty($state['demo']) ? ['demo' => true] : []));
 }
 
 if ($uri === '/v1/keysets') {

@@ -49,6 +49,8 @@ class Alerts {
                     'mint' => 'the payment service (' . $store['mint_url'] . ') is not answering',
                     'prices' => 'the Bitcoin price cannot be confirmed by two price sources',
                     'setting_up' => 'payments are still being set up with the payment service',
+                    'demo' => 'the payment service (' . $store['mint_url'] . ') says it is a test service whose money is not real; choose another mint in Store settings',
+                    'keyset_v3' => 'the payment service (' . $store['mint_url'] . ') only offers a newer key type (keysets v3) that CashuPayServer does not support yet; choose another mint in Store settings',
                 ][$f['reason']] ?? 'of an error';
                 $problems[] = ['key' => 'checkout:' . $store['id'] . ':' . (int)$f['first'],
                     'text' => 'Customers of "' . $store['name'] . '" cannot pay with Bitcoin right now, because ' . $why

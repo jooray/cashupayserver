@@ -11,6 +11,7 @@ require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/rates.php';
 require_once __DIR__ . '/webhook_sender.php';
 require_once __DIR__ . '/urls.php';
+require_once __DIR__ . '/mint_helpers.php';
 require_once __DIR__ . '/../cashu-wallet-php/CashuWallet.php';
 
 use Cashu\Wallet;
@@ -167,6 +168,7 @@ class Invoice {
         $usedMintUrl = null;
 
         $recovering = 0;
+        $unusable = null;
         foreach ($allMints as $tryMintUrl) {
             try {
                 $wallet = self::getWalletForStore($storeId, $tryMintUrl);
@@ -178,6 +180,12 @@ class Invoice {
                     $recovering++;
                     continue;
                 }
+                // A mint that now says its money is not real (NUT-06 demo), or offers this
+                // unit only on keysets v3, gets no new invoice; the next mint is tried.
+                // Its mint info was fetched by this request's loadMint(), so a mint that
+                // turns demo on later is caught here. Money already held there is
+                // untouched and can still be withdrawn.
+                MintHelpers::assertWalletAcceptsPayments($wallet);
                 $quote = $wallet->requestMintQuote($amountInMintUnit);
                 $usedMintUrl = $tryMintUrl;
                 break; // Success!
@@ -185,6 +193,9 @@ class Invoice {
                 // Throwable, not Exception: a malformed mint reply must fail over to the
                 // next mint, not take the checkout down with a TypeError.
                 $lastError = $e;
+                if ($e instanceof MintUnusableException) {
+                    $unusable ??= $e;
+                }
                 error_log("Mint quote failed for $tryMintUrl: " . $e->getMessage());
                 continue; // Try next mint
             }
@@ -199,7 +210,11 @@ class Invoice {
         if ($quote === null) {
             throw new Exception(
                 'Failed to get mint quote from all configured mints. ' .
-                'Last error: ' . ($lastError ? $lastError->getMessage() : 'Unknown')
+                'Last error: ' . ($lastError ? $lastError->getMessage() : 'Unknown'),
+                0,
+                // The actionable cause first: a mint that must not take payments does not
+                // come back by itself, a mint that is down does.
+                $unusable ?? $lastError
             );
         }
 
@@ -1303,6 +1318,11 @@ class Invoice {
         } elseif (str_contains($message, 'being set up')) {
             $reason = 'setting_up';
             $public = $message;
+        } elseif ($e->getPrevious() instanceof MintUnusableException) {
+            // The mint answers, but must not take payments: a test mint, or keysets v3
+            // only. It does not resume by itself, so the dashboard says what to do.
+            $reason = $e->getPrevious()->getReason();
+            $public = self::CHECKOUT_UNAVAILABLE_MESSAGE;
         } elseif (str_contains($message, 'mint quote')) {
             $reason = 'mint';
             $public = self::CHECKOUT_UNAVAILABLE_MESSAGE;

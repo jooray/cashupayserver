@@ -8,7 +8,135 @@
 require_once __DIR__ . '/security.php';
 require_once __DIR__ . '/config.php';
 
+/**
+ * A mint this server must not take new payments with: it says its money is not real
+ * (NUT-06 `demo`), or it only offers keysets v3, which the wallet library cannot use.
+ * The message is written for the shop owner. Not an InvalidArgumentException on purpose:
+ * Invoice::recordCheckoutFailure() passes those through as the shop's own mistake.
+ */
+class MintUnusableException extends \RuntimeException {
+    public const DEMO = 'demo';
+    public const KEYSET_V3 = 'keyset_v3';
+
+    public function __construct(private string $reason, string $message, ?\Throwable $previous = null) {
+        parent::__construct($message, 0, $previous);
+    }
+
+    /** One of the class constants; also the dashboard's checkout-failure reason. */
+    public function getReason(): string {
+        return $this->reason;
+    }
+}
+
 class MintHelpers {
+    public const DEMO_MINT_MESSAGE = 'This mint is a test mint: it says itself that its money is not real. '
+        . 'Customers could "pay" without paying anything, so CashuPayServer does not take payments with it. '
+        . 'Choose another mint.';
+
+    public const KEYSET_V3_MESSAGE = 'This mint only offers a newer key type (keysets v3) that CashuPayServer '
+        . 'does not support yet. Choose another mint; a later update of CashuPayServer will support it.';
+
+    /**
+     * Why a loaded wallet's mint must not be used for NEW incoming payments, or null.
+     *
+     * Only new payments: ecash already held at such a mint stays visible and can still be
+     * withdrawn or exported (callers of this are the paths that create invoices, payment
+     * requests and accept tokens, never the paths that pay out). Mint info is fetched by
+     * every loadMint(), so a mint that turns `demo` on later is refused from its next
+     * invoice on.
+     */
+    public static function walletProblem(\Cashu\Wallet $wallet): ?MintUnusableException {
+        if (!self::demoMintsAllowed() && $wallet->isDemo()) {
+            return new MintUnusableException(MintUnusableException::DEMO, self::DEMO_MINT_MESSAGE);
+        }
+        try {
+            $wallet->getActiveKeysetId();
+        } catch (\Cashu\UnsupportedKeysetVersionException $e) {
+            return new MintUnusableException(MintUnusableException::KEYSET_V3, self::KEYSET_V3_MESSAGE, $e);
+        } catch (\Throwable $e) {
+            // Any other keyset problem is reported where it was reported before.
+        }
+        return null;
+    }
+
+    /** walletProblem() as a guard. @throws MintUnusableException */
+    public static function assertWalletAcceptsPayments(\Cashu\Wallet $wallet): void {
+        $problem = self::walletProblem($wallet);
+        if ($problem !== null) {
+            throw $problem;
+        }
+    }
+
+    /**
+     * Configuration-time check of a mint and unit (setup, adding or switching a mint,
+     * enabling a backup), so a mint that cannot be used is reported now rather than at
+     * the first payment. Only the two conditions above are decided here; a mint that
+     * cannot be reached is left to the caller's own connection check.
+     *
+     * @throws MintUnusableException
+     */
+    public static function assertMintUsable(string $mintUrl, string $unit): void {
+        require_once __DIR__ . '/../cashu-wallet-php/CashuWallet.php';
+        try {
+            $wallet = new \Cashu\Wallet(rtrim($mintUrl, '/'), strtolower($unit));
+            $wallet->loadMint();
+        } catch (\Throwable $e) {
+            error_log('CashuPayServer: mint usability check could not load ' . $mintUrl . ': ' . $e->getMessage());
+            return;
+        }
+        self::assertWalletAcceptsPayments($wallet);
+    }
+
+    /**
+     * NUT-06 `demo` check on a /v1/info answer the caller already has, for the unit-less
+     * setup step. @throws MintUnusableException
+     */
+    public static function assertInfoNotDemo(mixed $info): void {
+        require_once __DIR__ . '/../cashu-wallet-php/CashuWallet.php';
+        if (!self::demoMintsAllowed() && \Cashu\Wallet::isDemoInfo($info)) {
+            throw new MintUnusableException(MintUnusableException::DEMO, self::DEMO_MINT_MESSAGE);
+        }
+    }
+
+    /**
+     * Whether a unit from Wallet::getSupportedUnits() is offered only on keysets v3:
+     * active keysets exist, but none this version can use.
+     */
+    public static function unitIsV3Only(array $unitInfo): bool {
+        if ((int)($unitInfo['activeCount'] ?? 0) === 0
+            || !array_key_exists('supportedActiveCount', $unitInfo)
+            || (int)$unitInfo['supportedActiveCount'] !== 0) {
+            return false;
+        }
+        // Only keysets v3 are the reason here; other unusable IDs are left to the later
+        // checks, as before.
+        foreach ($unitInfo['keysets'] ?? [] as $keyset) {
+            if (($keyset['active'] ?? false) && \Cashu\Keyset::isV3Id($keyset['id'] ?? null)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether mints that call themselves demo mints (NUT-06 `demo: true`, a test network
+     * or a simulated Lightning backend such as testnut's FakeWallet) may take payments.
+     * Off by default: their ecash is not real money. For development and testing only,
+     * through CASHUPAY_ALLOW_DEMO_MINTS in config.local.php or the allow_demo_mints
+     * setting.
+     */
+    public static function demoMintsAllowed(): bool {
+        if (defined('CASHUPAY_ALLOW_DEMO_MINTS') && CASHUPAY_ALLOW_DEMO_MINTS) {
+            return true;
+        }
+        try {
+            $flag = Config::get('allow_demo_mints');
+        } catch (\Throwable $e) {
+            return false;
+        }
+        return $flag === true || $flag === 1 || $flag === '1' || $flag === 'true';
+    }
+
     /**
      * Check an operator-supplied mint URL before the server talks to it (SPB-SSRF-001).
      *
@@ -188,6 +316,16 @@ class MintHelpers {
             // Create test quote
             $wallet = new \Cashu\Wallet($mintUrl, $unit);
             $wallet->loadMint();
+            $problem = self::walletProblem($wallet);
+            if ($problem !== null) {
+                return [
+                    'success' => false,
+                    'error' => $problem->getMessage(),
+                    'reason' => $problem->getReason(),
+                    'warning' => false,
+                    'expiry_seconds' => null,
+                ];
+            }
             $quote = $wallet->requestMintQuote($minAmount);
 
             // Calculate expiry in seconds from now

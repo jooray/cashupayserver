@@ -81,6 +81,19 @@ CashuPayServer sits between custodial payment gateways and full self-hosting:
 - Extensions: `curl`, `json`, `pdo_sqlite`, `bcmath`, `mbstring`
 - Recommended: `gmp` (without it the elliptic-curve maths falls back to BCMath and is much slower)
 - Apache with mod_rewrite, nginx, or any PHP-capable web server
+- A Cashu mint that takes Lightning (bolt11) payments in your store's currency. CashuPayServer
+  checks this when you choose the mint, and refuses two kinds:
+  - **Test mints.** A mint that announces `demo: true` in its info (NUT-06: a test network or
+    a simulated Lightning backend) is not backed by real money, so customers could "pay"
+    without paying. CashuPayServer takes no new payments with one, including a mint that
+    turns the flag on later: invoices then go to your backup mint, if you have one, and the
+    dashboard says what happened. Money you already hold there stays in your balance and can
+    still be withdrawn. For development only, `define('CASHUPAY_ALLOW_DEMO_MINTS', true);` in
+    `includes/config.local.php` allows them.
+  - **Mints that offer only keysets v3.** The Cashu specification added a newer key type
+    (keysets v3: keyset ID version `02`, BLS12-381 keys) that this version does not support
+    yet. A mint that offers it *beside* an older keyset works normally; one that offers your
+    currency *only* on keysets v3 cannot be used.
 
 ## Installation
 

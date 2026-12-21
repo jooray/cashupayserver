@@ -470,6 +470,25 @@ if ($isPost) {
                     throw new Exception('Could not connect to mint or no usable currency units found');
                 }
 
+                // A test mint (NUT-06 demo) or one that offers a currency only on keysets v3
+                // is refused here, not at the first payment.
+                require_once __DIR__ . '/includes/mint_helpers.php';
+                try {
+                    MintHelpers::assertInfoNotDemo((new \Cashu\MintClient($mintUrl))->get('info'));
+                } catch (MintUnusableException $e) {
+                    throw new Exception($e->getMessage());
+                } catch (Throwable $e) {
+                    // No readable mint info: nothing says it is a test mint.
+                }
+                $usableUnits = array_filter($units, fn($u) => !MintHelpers::unitIsV3Only($u));
+                if (empty($usableUnits)) {
+                    throw new Exception(MintHelpers::KEYSET_V3_MESSAGE);
+                }
+                if ($mintUnit !== '' && isset($units[strtolower($mintUnit)]) && !isset($usableUnits[strtolower($mintUnit)])) {
+                    throw new Exception(MintHelpers::KEYSET_V3_MESSAGE);
+                }
+                $units = $usableUnits;
+
                 // If no unit selected yet, show selection
                 if ($mintUnit === '') {
                     $_SESSION['mint_url_temp'] = $mintUrl;
@@ -480,6 +499,11 @@ if ($isPost) {
                     $mintUnit = Config::validUnit($mintUnit);
                     if (!isset($units[$mintUnit])) {
                         throw new Exception("Mint does not support unit: {$mintUnit}");
+                    }
+                    try {
+                        MintHelpers::assertMintUsable($mintUrl, $mintUnit);
+                    } catch (MintUnusableException $e) {
+                        throw new Exception($e->getMessage());
                     }
 
                     // Update store with mint config
@@ -2838,6 +2862,13 @@ define('CASHUPAY_DATA_DIR', '/home/youruser/cashupay-data');</pre>
                         statusEl.innerHTML = '<span style="color: #68d391;">Invoice expiry: ' + mins + ' minutes (OK)</span>';
                         continueBtn.disabled = false;
                     }
+                } else if (result.reason) {
+                    // A mint that cannot take payments (test mint, keysets v3 only):
+                    // the server refuses it on Continue, so say why now.
+                    statusEl.style.background = 'rgba(229, 62, 62, 0.1)';
+                    statusEl.style.border = '1px solid rgba(229, 62, 62, 0.3)';
+                    statusEl.innerHTML = '<span style="color: #fc8181;">' + escapeHtml(result.error) + '</span>';
+                    continueBtn.disabled = true;
                 } else {
                     statusEl.style.background = 'rgba(229, 62, 62, 0.1)';
                     statusEl.style.border = '1px solid rgba(229, 62, 62, 0.3)';
