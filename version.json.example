@@ -1,8 +1,8 @@
 {
-  "version": "0.5.11-alpha",
-  "released": "2026-11-13",
-  "url": "https://github.com/jooray/cashupayserver/releases/tag/v0.5.11-alpha",
-  "severity": "security",
+  "version": "0.5.12-alpha",
+  "released": "2026-12-21",
+  "url": "https://github.com/jooray/cashupayserver/releases/tag/v0.5.12-alpha",
+  "severity": "normal",
   "min_supported": "0.5.0-alpha",
-  "notes": "Security and payment fixes: a stranger who started setup before you is now logged out when you take it over, deleting a WordPress staging copy can no longer disconnect your live shop, and the server warns you when shop notifications or background checks stop. Upgrade now, keeping your data folder."
+  "notes": "Mints that say they are test mints, or that offer your currency only with the new key type (keysets v3), are now refused for new payments with a clear explanation; money you already hold stays yours to take out. The dashboard tells you when a mint is being skipped. Upgrade when convenient, keeping your data folder."
 }
