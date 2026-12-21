@@ -12,6 +12,20 @@ require_once __DIR__ . '/rates.php';
 require_once __DIR__ . '/webhook_sender.php';
 require_once __DIR__ . '/urls.php';
 require_once __DIR__ . '/mint_helpers.php';
+
+/**
+ * Invoice::create() could not get a quote from any configured mint. The previous
+ * exception is the cause and getMintUrl() the mint it came from (null when unknown).
+ */
+class MintQuoteFailedException extends Exception {
+    public function __construct(string $message, private ?string $mintUrl, ?Throwable $previous = null) {
+        parent::__construct($message, 0, $previous);
+    }
+
+    public function getMintUrl(): ?string {
+        return $this->mintUrl;
+    }
+}
 require_once __DIR__ . '/../cashu-wallet-php/CashuWallet.php';
 
 use Cashu\Wallet;
@@ -168,7 +182,12 @@ class Invoice {
         $usedMintUrl = null;
 
         $recovering = 0;
-        $unusable = null;
+        // Mints refused for new payments (test mint, keysets v3 only), by URL, and the
+        // first error of any other kind with the mint that gave it: a mint that is down
+        // is reported as down, and a refused backup is never blamed on the main mint.
+        $skipped = [];
+        $otherError = null;
+        $otherErrorMint = null;
         foreach ($allMints as $tryMintUrl) {
             try {
                 $wallet = self::getWalletForStore($storeId, $tryMintUrl);
@@ -183,8 +202,8 @@ class Invoice {
                 // A mint that now says its money is not real (NUT-06 demo), or offers this
                 // unit only on keysets v3, gets no new invoice; the next mint is tried.
                 // Its mint info was fetched by this request's loadMint(), so a mint that
-                // turns demo on later is caught here. Money already held there is
-                // untouched and can still be withdrawn.
+                // turns demo on later is caught here. Money already held there is not
+                // touched by this.
                 MintHelpers::assertWalletAcceptsPayments($wallet);
                 $quote = $wallet->requestMintQuote($amountInMintUnit);
                 $usedMintUrl = $tryMintUrl;
@@ -194,11 +213,23 @@ class Invoice {
                 // next mint, not take the checkout down with a TypeError.
                 $lastError = $e;
                 if ($e instanceof MintUnusableException) {
-                    $unusable ??= $e;
+                    $skipped[$tryMintUrl] = $e->withMintUrl($tryMintUrl);
+                } elseif ($otherError === null) {
+                    $otherError = $e;
+                    $otherErrorMint = $tryMintUrl;
                 }
                 error_log("Mint quote failed for $tryMintUrl: " . $e->getMessage());
                 continue; // Try next mint
             }
+        }
+
+        // A refused mint stays on the dashboard even when another mint took the payment:
+        // a successful checkout says nothing about it, and it does not fix itself.
+        foreach ($skipped as $skippedUrl => $refusal) {
+            self::recordSkippedMint($storeId, $refusal, $usedMintUrl);
+        }
+        if ($usedMintUrl !== null) {
+            self::clearSkippedMint($storeId, $usedMintUrl);
         }
 
         if ($quote === null && $recovering > 0 && $lastError === null) {
@@ -208,13 +239,17 @@ class Invoice {
             );
         }
         if ($quote === null) {
-            throw new Exception(
+            // The cause is the first real failure (the main mint, if it was down); only
+            // when every mint was refused is a refusal the cause. Either way the mint the
+            // cause belongs to travels with it.
+            $cause = $otherError ?? (reset($skipped) ?: null) ?? $lastError;
+            $causeMint = $otherError !== null ? $otherErrorMint
+                : ($cause instanceof MintUnusableException ? $cause->getMintUrl() : null);
+            throw new MintQuoteFailedException(
                 'Failed to get mint quote from all configured mints. ' .
-                'Last error: ' . ($lastError ? $lastError->getMessage() : 'Unknown'),
-                0,
-                // The actionable cause first: a mint that must not take payments does not
-                // come back by itself, a mint that is down does.
-                $unusable ?? $lastError
+                'Last error: ' . ($cause ? $cause->getMessage() : 'Unknown'),
+                $causeMint,
+                $cause
             );
         }
 
@@ -1343,12 +1378,107 @@ class Invoice {
                 'count' => (is_array($previous) ? (int)($previous['count'] ?? 0) : 0) + 1,
                 'reason' => $reason,
                 'detail' => mb_substr($message, 0, 300),
+                // The mint the cause belongs to (a backup, possibly), so the dashboard
+                // does not name the store's main mint for another mint's problem.
+                'mint_url' => $e instanceof MintQuoteFailedException ? $e->getMintUrl() : null,
             ]);
         } catch (Throwable $ignored) {
             // Recording is best effort; the shop still gets its answer.
         }
         error_log("CashuPayServer: checkout failed for store {$storeId} ({$reason}): {$message}");
         return $public;
+    }
+
+    /**
+     * Remember that a configured mint was skipped for a new payment because it must not
+     * take payments (test mint, keysets v3 only), and which mint took the payment
+     * instead ($via, null if none did). Config key skipped_mints_<storeId>:
+     * [mintUrl => {reason, since, last, via, dismissed}]. Unlike checkout_failures_*,
+     * a successful checkout does not clear it: the payment went elsewhere, the problem
+     * is still there. It goes away when that mint takes a payment again, and the
+     * operator can dismiss it ("Got it") until the reason changes.
+     */
+    public static function recordSkippedMint(string $storeId, MintUnusableException $refusal, ?string $via): void {
+        $mintUrl = (string)$refusal->getMintUrl();
+        if ($mintUrl === '') {
+            return;
+        }
+        try {
+            $key = 'skipped_mints_' . $storeId;
+            $all = Config::get($key);
+            $all = is_array($all) ? $all : [];
+            $entry = is_array($all[$mintUrl] ?? null) ? $all[$mintUrl] : [];
+            $sameReason = ($entry['reason'] ?? null) === $refusal->getReason();
+            $all[$mintUrl] = [
+                'reason' => $refusal->getReason(),
+                'since' => $sameReason ? (int)($entry['since'] ?? time()) : time(),
+                'last' => time(),
+                'via' => $via,
+                'dismissed' => $sameReason && !empty($entry['dismissed']),
+            ];
+            Config::set($key, $all);
+        } catch (Throwable $ignored) {
+            // Best effort, like the checkout-failure record.
+        }
+    }
+
+    /** A mint took a payment: it is not being skipped any more. */
+    public static function clearSkippedMint(string $storeId, string $mintUrl): void {
+        try {
+            $key = 'skipped_mints_' . $storeId;
+            $all = Config::get($key);
+            if (is_array($all) && isset($all[$mintUrl])) {
+                unset($all[$mintUrl]);
+                $all === [] ? Config::delete($key) : Config::set($key, $all);
+            }
+        } catch (Throwable $ignored) {
+        }
+    }
+
+    /**
+     * Skipped mints the operator has not dismissed.
+     *
+     * @return list<array{storeId: string, store: string, mint: string, reason: string, via: ?string,
+     *   primary: bool, since: int, last: int}>
+     */
+    public static function skippedMintNotices(?string $storeId = null): array {
+        $notices = [];
+        foreach (Database::fetchAll('SELECT id, name, mint_url FROM stores' . ($storeId ? ' WHERE id = ?' : ''),
+            $storeId ? [$storeId] : []) as $store) {
+            $all = Config::get('skipped_mints_' . $store['id']);
+            foreach (is_array($all) ? $all : [] as $mintUrl => $entry) {
+                if (!is_array($entry) || !empty($entry['dismissed'])) {
+                    continue;
+                }
+                $notices[] = [
+                    'storeId' => (string)$store['id'],
+                    'store' => (string)$store['name'],
+                    'mint' => (string)$mintUrl,
+                    'reason' => (string)($entry['reason'] ?? ''),
+                    'via' => isset($entry['via']) ? (string)$entry['via'] : null,
+                    'primary' => rtrim((string)$mintUrl, '/') === rtrim((string)($store['mint_url'] ?? ''), '/'),
+                    'since' => (int)($entry['since'] ?? 0),
+                    'last' => (int)($entry['last'] ?? 0),
+                ];
+            }
+        }
+        return $notices;
+    }
+
+    /** "Got it" on the skipped-mint notices of a store. */
+    public static function dismissSkippedMints(string $storeId): bool {
+        $key = 'skipped_mints_' . $storeId;
+        $all = Config::get($key);
+        if (!is_array($all) || $all === []) {
+            return false;
+        }
+        foreach ($all as $mintUrl => $entry) {
+            if (is_array($entry)) {
+                $all[$mintUrl]['dismissed'] = true;
+            }
+        }
+        Config::set($key, $all);
+        return true;
     }
 
     /** A customer could start a payment again: the problem is over. */

@@ -7,12 +7,19 @@
  *  - Both are refused at configuration time (MintHelpers::assertMintUsable, the setup
  *    wizard's expiry test), in the operator's words.
  *  - A mint that turns demo on after it was configured gets no new invoice (it fails
- *    over to a backup mint), and the dashboard records why. The money already held there
- *    stays in the balance and can still be withdrawn.
+ *    over to a backup mint). The dashboard keeps a notice that it is being skipped, even
+ *    though the backup took the payment, until that mint takes payments again or the
+ *    operator dismisses it. Money already held at a test mint stays in the balance and
+ *    can still be withdrawn over Lightning.
+ *  - When the main mint is merely down and the backup is refused, the main mint's real
+ *    error is the cause, and the refusal is reported against the backup's address.
  *  - The demo refusal can be switched off for development (allow_demo_mints).
  *  - A v3 keyset beside a pre-v3 one does not get in the way: payments still settle.
+ *  - Money held at a mint that moves to keysets v3 only cannot be withdrawn over
+ *    Lightning; it stays in the wallet, and after the store switches to another mint it
+ *    can be exported as a Cashu token through "Recover funds from a previous mint".
  *  - The public receive endpoint refuses new ecash payments to such a mint, and ecash on
- *    a v3 keyset, before anything is claimed.
+ *    a v3 keyset, and releases the request for a real payment.
  *
  * Uses local mock mints (tests/mock_mint_router.php); no network, no real funds.
  *
@@ -205,12 +212,64 @@ freshRequest();
 $invoice = Invoice::create($storeId, ['amount' => 21, 'currency' => 'sat']);
 check($invoice['mint_url'] === $backup, 'the invoice is issued at the backup mint');
 check(payAndPoll($backup, $invoice) === 'Settled', 'and settles on its pre-v3 keyset');
+Invoice::recordCheckoutSuccess($storeId);
+$notices = Invoice::skippedMintNotices($storeId);
+check(count($notices) === 1 && $notices[0]['mint'] === $main && $notices[0]['primary'] === true
+    && $notices[0]['reason'] === 'demo' && $notices[0]['via'] === $backup,
+    'the dashboard keeps saying the main mint is skipped and payments go to the backup, after a successful checkout');
+check(Config::get('checkout_failures_' . $storeId) === null, '(the checkout-failure note itself is gone)');
+check(Invoice::dismissSkippedMints($storeId) && Invoice::skippedMintNotices($storeId) === [], '"Got it" hides it');
+freshRequest();
+Invoice::create($storeId, ['amount' => 21, 'currency' => 'sat']);
+check(Invoice::skippedMintNotices($storeId) === [], 'and it stays hidden while the reason is the same');
 
 echo "With test mints allowed, the main mint is used again\n";
 Config::set('allow_demo_mints', true);
 freshRequest();
 check(Invoice::create($storeId, ['amount' => 21, 'currency' => 'sat'])['mint_url'] === $main, 'allow_demo_mints lifts the refusal');
+check(!is_array(Config::get('skipped_mints_' . $storeId)) || !isset(Config::get('skipped_mints_' . $storeId)[$main]),
+    'a mint that takes a payment again is no longer listed as skipped');
 Config::delete('allow_demo_mints');
+
+echo "Main mint down, backup refused: each mint gets its own diagnosis\n";
+$downStore = 'store_d';
+$downUrl = 'http://127.0.0.1:' . testFreePort(); // nothing listens there
+Database::insert('stores', [
+    'id' => $downStore, 'name' => 'Down shop', 'wallet_account_id' => Database::generateWalletAccountId(),
+    'mint_url' => $downUrl, 'mint_unit' => 'sat',
+    'seed_phrase' => 'letter advice cage absurd amount doctor acoustic avoid letter advice cage above',
+    'exchange_fee_percent' => 0, 'created_at' => Database::timestamp(),
+]);
+Config::addStoreBackupMint($downStore, $demo, 'sat', 10);
+$recovery = Invoice::advanceStoreRecovery($downStore, 20.0, $demo, 'sat');
+check($recovery['error'] === null && $recovery['ready'], 'the test-mint backup is set up (bypassing the admin check)');
+freshRequest();
+$failure = null;
+try {
+    Invoice::create($downStore, ['amount' => 21, 'currency' => 'sat']);
+} catch (Throwable $e) {
+    $failure = $e;
+}
+check($failure instanceof MintQuoteFailedException && !($failure->getPrevious() instanceof MintUnusableException)
+    && $failure->getMintUrl() === $downUrl, 'the cause is the main mint\'s own error, with its address');
+Invoice::recordCheckoutFailure($downStore, $failure);
+$record = Config::get('checkout_failures_' . $downStore);
+check($record['reason'] === 'mint' && $record['mint_url'] === $downUrl, 'the dashboard says the main mint did not answer');
+$notices = Invoice::skippedMintNotices($downStore);
+check(count($notices) === 1 && $notices[0]['mint'] === $demo && $notices[0]['primary'] === false
+    && $notices[0]['reason'] === 'demo' && $notices[0]['via'] === null,
+    'and names the backup, by its own address, as the test mint being skipped');
+require_once $root . '/includes/alerts.php';
+Invoice::recordCheckoutFailure($downStore, $failure); // alerts start at the second failure
+$alertText = '';
+foreach (Alerts::problems() as $problem) {
+    $alertText .= $problem['text'] . "\n";
+}
+check(str_contains($alertText, "($downUrl) is not answering") && !str_contains($alertText, "($downUrl) says it is a test"),
+    'the alert blames the main mint only for not answering');
+check(str_contains($alertText, "backup mint $demo of \"Down shop\" is being skipped because it says it is a test service"),
+    'and names the backup as the test mint');
+// The dashboard and alerts read records without mint_url (written before this) as the main mint.
 
 echo "A store's mint that moves to keysets v3 only\n";
 $v3Store = 'store_v';
@@ -222,6 +281,8 @@ Database::insert('stores', [
     'exchange_fee_percent' => 0, 'created_at' => Database::timestamp(),
 ]);
 Invoice::initializeWalletForStore($v3Store, false);
+$invoice = Invoice::create($v3Store, ['amount' => 300, 'currency' => 'sat']);
+check(payAndPoll($moving, $invoice) === 'Settled' && Invoice::getBalance($v3Store) === 300, 'the store holds 300 sat there');
 control($moving, 'v3', ['only' => true]);
 freshRequest();
 $before = quoteCount('moving');
@@ -234,6 +295,33 @@ try {
 check($failure !== null && quoteCount('moving') === $before, 'no invoice is issued that could never be collected');
 Invoice::recordCheckoutFailure($v3Store, $failure);
 check(Config::get('checkout_failures_' . $v3Store)['reason'] === 'keyset_v3', 'the dashboard names keysets v3 as the cause');
+
+freshRequest();
+check(Invoice::getBalance($v3Store) === 300, 'the money held there is still shown');
+$withdrawal = null;
+try {
+    $withdrawal = LightningAddress::meltToBolt11($v3Store, 'lnbc200n1lnbcmockmelt20');
+} catch (Throwable $e) {
+    $withdrawal = ['success' => false, 'error' => $e->getMessage()];
+}
+check(($withdrawal['success'] ?? false) !== true && Invoice::getBalance($v3Store) === 300,
+    'it cannot be withdrawn over Lightning (which is why the dashboard does not promise that), and nothing is lost');
+
+// What the dashboard tells the operator to do: switch the store to another mint, then
+// export the old account from "Recover funds from a previous mint".
+$account = (string)Database::fetchOne('SELECT wallet_account_id FROM stores WHERE id = ?', [$v3Store])['wallet_account_id'];
+// (as admin.php update_store does once the operator confirms the stranding warning)
+Config::updateStore($v3Store, ['mint_url' => $backup], true);
+Invoice::readyStoreWallet($v3Store, 15.0);
+$stranded = array_values(array_filter(Invoice::scanStrandedNamespaces(), fn($n) => $n['mint_url'] === $moving));
+check(count($stranded) === 1 && $stranded[0]['amount'] === 300 && $stranded[0]['exportable'],
+    'after the switch the old account is listed under "Recover funds from a previous mint"');
+$export = Invoice::exportNamespaceAsToken($moving, 'sat', $account);
+check($export['amount'] === 300 && is_string($export['token']), 'and exports as a Cashu token, without asking the mint');
+$token = \Cashu\TokenSerializer::deserialize($export['token']);
+check(\Cashu\Wallet::sumProofs($token->proofs) === 300
+    && array_filter($token->proofs, fn($p) => \Cashu\Keyset::isV3Id($p->id)) === [],
+    'the token carries the whole 300 sat on the mint\'s older keyset');
 
 echo "The public receive endpoint\n";
 $router = "$dataDir/router.php";
@@ -272,5 +360,7 @@ $token = \Cashu\TokenSerializer::serializeV3($receiveMint,
     [new \Cashu\Proof('00deadbeefcafe12', 8, bin2hex(random_bytes(32)), '02' . str_repeat('11', 32))], 'sat');
 [$code, $body] = http('POST', "$base?request_id=" . $request['id'], json_encode(['token' => $token]));
 check($code === 400 && str_contains($body, 'cannot accept ecash from this mint'), "nor ecash sent to an earlier one (HTTP $code)");
+check(PaymentRequest::getById($request['id'])['status'] === PaymentRequest::STATUS_PENDING,
+    'and that request is released again, not left bound to the refused token');
 
 echo "mint usability: OK\n";

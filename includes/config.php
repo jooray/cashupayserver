@@ -402,7 +402,7 @@ class Config {
     }
 
     /** Per-store config keys (<prefix><storeId>) that go when the store does. */
-    const STORE_CONFIG_PREFIXES = ['mint_history_', 'recovery_kit_', 'checkout_failures_', 'abandoned_keysets_'];
+    const STORE_CONFIG_PREFIXES = ['mint_history_', 'recovery_kit_', 'checkout_failures_', 'abandoned_keysets_', 'skipped_mints_'];
 
     /**
      * Delete a store (the database cascades its keys, invoices and webhooks) and the

@@ -18,8 +18,23 @@ class MintUnusableException extends \RuntimeException {
     public const DEMO = 'demo';
     public const KEYSET_V3 = 'keyset_v3';
 
-    public function __construct(private string $reason, string $message, ?\Throwable $previous = null) {
+    public function __construct(
+        private string $reason,
+        string $message,
+        ?\Throwable $previous = null,
+        private ?string $mintUrl = null
+    ) {
         parent::__construct($message, 0, $previous);
+    }
+
+    /** The mint this is about, when known. */
+    public function getMintUrl(): ?string {
+        return $this->mintUrl;
+    }
+
+    /** A copy that names the mint (as configured for the store). */
+    public function withMintUrl(string $mintUrl): self {
+        return new self($this->reason, $this->getMessage(), $this->getPrevious(), $mintUrl);
     }
 
     /** One of the class constants; also the dashboard's checkout-failure reason. */
@@ -47,12 +62,12 @@ class MintHelpers {
      */
     public static function walletProblem(\Cashu\Wallet $wallet): ?MintUnusableException {
         if (!self::demoMintsAllowed() && $wallet->isDemo()) {
-            return new MintUnusableException(MintUnusableException::DEMO, self::DEMO_MINT_MESSAGE);
+            return new MintUnusableException(MintUnusableException::DEMO, self::DEMO_MINT_MESSAGE, null, $wallet->getMintUrl());
         }
         try {
             $wallet->getActiveKeysetId();
         } catch (\Cashu\UnsupportedKeysetVersionException $e) {
-            return new MintUnusableException(MintUnusableException::KEYSET_V3, self::KEYSET_V3_MESSAGE, $e);
+            return new MintUnusableException(MintUnusableException::KEYSET_V3, self::KEYSET_V3_MESSAGE, $e, $wallet->getMintUrl());
         } catch (\Throwable $e) {
             // Any other keyset problem is reported where it was reported before.
         }

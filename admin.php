@@ -311,6 +311,14 @@ function cashupay_diagnostics(?string $storeId): array {
         $abandonedKeysets = [];
     }
 
+    // Mints skipped for new payments (test mint, keysets v3 only), even when another
+    // mint took the payment. Stays until that mint takes payments again or "Got it".
+    try {
+        $skippedMints = Invoice::skippedMintNotices($storeId);
+    } catch (Throwable $e) {
+        $skippedMints = [];
+    }
+
     $failedDeliveries = (int)(Database::fetchOne(
         "SELECT COUNT(*) AS cnt FROM webhook_deliveries
          WHERE delivered_at IS NULL AND attempts > 0 AND signing_secret IS NOT NULL"
@@ -412,7 +420,8 @@ function cashupay_diagnostics(?string $storeId): array {
         }
         $checkoutFailures[] = [
             'store' => $row['name'],
-            'mint' => $row['mint_url'],
+            // The mint the failure belongs to; older records name none: the main mint.
+            'mint' => is_string($f['mint_url'] ?? null) && $f['mint_url'] !== '' ? $f['mint_url'] : $row['mint_url'],
             'since' => (int)$f['first'],
             'last' => (int)$f['last'],
             'count' => (int)$f['count'],
@@ -452,6 +461,7 @@ function cashupay_diagnostics(?string $storeId): array {
         'unreachableAccounts' => $unreachableAccounts,
         'recoveringAccounts' => $recoveringAccounts,
         'abandonedKeysets' => $abandonedKeysets,
+        'skippedMints' => $skippedMints,
         'insecureMints' => $insecureMints,
         // Shop notifications the shop never confirmed, for "Tell the shop again" (UX-A3).
         'undeliveredWebhooks' => (function () use ($storeId) {
@@ -471,6 +481,7 @@ function cashupay_diagnostics(?string $storeId): array {
             || $exposureWarning !== null
             || !empty($insecureMints)
             || !empty($abandonedKeysets)
+            || !empty($skippedMints)
             || !empty(array_filter($checkoutFailures, fn($f) => $f['recent']))
             || ($updatePrompt !== null && $updatePrompt['severity'] === 'security')
             || !empty(array_filter($background['failing'] ?? [], fn($t) => !empty($t['paymentPath'])))
@@ -1623,6 +1634,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             $after = Database::fetchOne('SELECT delivered_at FROM webhook_deliveries WHERE id = ?', [$deliveryId]);
             echo json_encode(['success' => true, 'delivered' => !empty($after['delivered_at'])]);
+            break;
+
+        case 'dismiss_skipped_mints':
+            // "Got it" on the notice that a mint is skipped for new payments.
+            $storeId = is_string($_POST['store_id'] ?? null) ? $_POST['store_id'] : '';
+            if ($storeId === '' || !Invoice::dismissSkippedMints($storeId)) {
+                http_response_code(404);
+                echo json_encode(['error' => 'Nothing to dismiss for this store.']);
+                break;
+            }
+            echo json_encode(['success' => true]);
             break;
 
         case 'dismiss_abandoned_keysets':
@@ -6227,6 +6249,7 @@ $isWp = Urls::isWordPress();
                 || (diag.undeliveredWebhooks || []).length > 0
                 || (diag.insecureMints || []).length > 0
                 || (diag.abandonedKeysets || []).length > 0
+                || (diag.skippedMints || []).length > 0
                 || (diag.pendingTransfers || []).length > 0);
             if (!hasItems) {
                 card.style.display = 'none';
@@ -6246,14 +6269,13 @@ $isWp = Urls::isWordPress();
                     demo: `your payment service (${f.mint}) now says it is a test service whose money is not real`,
                     keyset_v3: `your payment service (${f.mint}) only offers a newer key type (keysets v3) that CashuPayServer does not support yet`,
                 }[f.reason] || `of an error: ${f.detail}`;
-                const needsNewMint = f.reason === 'demo' || f.reason === 'keyset_v3';
+                const next = {
+                    mint: 'It resumes by itself when the service answers again; if this lasts more than a day, add a backup mint under Store settings.',
+                    demo: 'This does not fix itself: choose another mint for this store under Store settings. The money you already hold there stays in your balance and can still be withdrawn.',
+                    keyset_v3: KEYSET_V3_NEXT_STEPS,
+                }[f.reason] || 'It resumes by itself; this note goes away with the next successful payment.';
                 items.push(`Customers of "${f.store}" could not pay with Bitcoin ${f.count === 1 ? 'once' : f.count + ' times'}`
-                    + ` between ${when(f.since)} and ${when(f.last)}, because ${why}. `
-                    + (f.reason === 'mint'
-                        ? 'It resumes by itself when the service answers again; if this lasts more than a day, add a backup mint under Store settings.'
-                        : needsNewMint
-                            ? 'This does not fix itself: choose another mint for this store under Store settings. The money you already hold there stays in your balance and can still be withdrawn.'
-                            : 'It resumes by itself; this note goes away with the next successful payment.'));
+                    + ` between ${when(f.since)} and ${when(f.last)}, because ${why}. ` + next);
             }
 
             for (const r of (diag.payoutReminders || [])) {
@@ -6448,6 +6470,33 @@ $isWp = Urls::isWordPress();
 
             body.appendChild(list);
 
+            // A mint is skipped for new payments (test mint, keysets v3 only), even if
+            // another mint took the payment: say which and where payments go, with "Got it".
+            (diag.skippedMints || []).forEach(s => {
+                const host = (u) => { try { return new URL(u).host; } catch (e) { return u; } };
+                const why = s.reason === 'demo'
+                    ? 'it says it is a test service whose money is not real'
+                    : 'it only offers a newer key type (keysets v3) that CashuPayServer does not support yet';
+                const where = s.via
+                    ? `payments are going to your backup mint ${host(s.via)} instead.`
+                    : 'no other mint could take the payment, so customers cannot pay with Bitcoin.';
+                const p = document.createElement('p');
+                p.style.cssText = 'margin: 0.75rem 0 0;';
+                p.appendChild(document.createTextNode(`"${s.store}": your ${s.primary ? 'main' : 'backup'} mint `
+                    + `${host(s.mint)} is being skipped because ${why}; ${where} `
+                    + (s.reason === 'keyset_v3'
+                        ? KEYSET_V3_NEXT_STEPS
+                        : 'Choose another mint under Store settings. The money you already hold there stays in your balance and can still be withdrawn.')
+                    + ' '));
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'btn btn-secondary btn-sm';
+                btn.textContent = 'Got it';
+                btn.addEventListener('click', () => dismissSkippedMints(s.storeId, btn));
+                p.appendChild(btn);
+                body.appendChild(p);
+            });
+
             // A mint dropped old records during recovery: say so once, with "Got it".
             (diag.abandonedKeysets || []).forEach(a => {
                 const host = (() => { try { return new URL(a.mint).host; } catch (e) { return a.mint; } })();
@@ -6519,6 +6568,33 @@ $isWp = Urls::isWordPress();
             });
 
             card.style.display = '';
+        }
+
+        // What actually works for money held at a mint that moved to keysets v3 only:
+        // Lightning withdrawal and exchanging ecash at that mint do not.
+        const KEYSET_V3_NEXT_STEPS = 'This does not fix itself. Money you already hold at that mint cannot be '
+            + 'withdrawn over Lightning while it offers only keysets v3, but it is safe in this wallet. To take it '
+            + 'out now, switch this store to another mint under Store settings (confirm when it warns about the '
+            + 'balance, and do not keep the old mint as a backup), then use "Recover Funds From a Previous Mint" '
+            + 'on the Stores page to export it as a Cashu token '
+            + 'for a wallet app that supports keysets v3. Otherwise it stays here until a CashuPayServer update '
+            + 'supports keysets v3.';
+
+        async function dismissSkippedMints(storeId, btn) {
+            btn.disabled = true;
+            try {
+                const response = await postWithCsrf(adminUrl, new URLSearchParams({
+                    action: 'dismiss_skipped_mints', store_id: storeId,
+                }));
+                if (!response.ok) {
+                    const result = await response.json().catch(() => ({}));
+                    showToast(result.error || 'Could not dismiss it', 'error');
+                }
+            } catch (e) {
+                showToast('Could not dismiss it', 'error');
+            }
+            btn.disabled = false;
+            loadDashboard();
         }
 
         async function dismissAbandonedKeysets(storeId, btn) {

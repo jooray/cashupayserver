@@ -87,13 +87,18 @@ CashuPayServer sits between custodial payment gateways and full self-hosting:
     a simulated Lightning backend) is not backed by real money, so customers could "pay"
     without paying. CashuPayServer takes no new payments with one, including a mint that
     turns the flag on later: invoices then go to your backup mint, if you have one, and the
-    dashboard says what happened. Money you already hold there stays in your balance and can
-    still be withdrawn. For development only, `define('CASHUPAY_ALLOW_DEMO_MINTS', true);` in
+    dashboard keeps a notice that the mint is being skipped (until it takes payments again or
+    you dismiss it). Money you already hold there stays in your balance and can still be
+    withdrawn. For development only, `define('CASHUPAY_ALLOW_DEMO_MINTS', true);` in
     `includes/config.local.php` allows them.
   - **Mints that offer only keysets v3.** The Cashu specification added a newer key type
     (keysets v3: keyset ID version `02`, BLS12-381 keys) that this version does not support
     yet. A mint that offers it *beside* an older keyset works normally; one that offers your
-    currency *only* on keysets v3 cannot be used.
+    currency *only* on keysets v3 cannot be used, and a mint that moves there later is
+    skipped the same way as a test mint. Money already held at such a mint cannot be
+    withdrawn over Lightning; it stays safe in the wallet. To take it out, switch the store
+    to another mint and export the old balance as a Cashu token with "Recover Funds From a
+    Previous Mint" on the Stores page.
 
 ## Installation
 

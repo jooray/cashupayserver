@@ -45,17 +45,36 @@ class Alerts {
         foreach (Database::fetchAll('SELECT id, name, mint_url FROM stores WHERE mint_url IS NOT NULL') as $store) {
             $f = Config::get('checkout_failures_' . $store['id']);
             if (is_array($f) && time() - (int)($f['last'] ?? 0) < 7200 && (int)($f['count'] ?? 0) >= 2) {
+                // The mint the failure belongs to (a backup, possibly); older records: the main one.
+                $mint = is_string($f['mint_url'] ?? null) && $f['mint_url'] !== '' ? $f['mint_url'] : $store['mint_url'];
                 $why = [
-                    'mint' => 'the payment service (' . $store['mint_url'] . ') is not answering',
+                    'mint' => 'the payment service (' . $mint . ') is not answering',
                     'prices' => 'the Bitcoin price cannot be confirmed by two price sources',
                     'setting_up' => 'payments are still being set up with the payment service',
-                    'demo' => 'the payment service (' . $store['mint_url'] . ') says it is a test service whose money is not real; choose another mint in Store settings',
-                    'keyset_v3' => 'the payment service (' . $store['mint_url'] . ') only offers a newer key type (keysets v3) that CashuPayServer does not support yet; choose another mint in Store settings',
+                    'demo' => 'the payment service (' . $mint . ') says it is a test service whose money is not real; choose another mint in Store settings',
+                    'keyset_v3' => 'the payment service (' . $mint . ') only offers a newer key type (keysets v3) that CashuPayServer does not support yet; the dashboard says what to do',
                 ][$f['reason']] ?? 'of an error';
                 $problems[] = ['key' => 'checkout:' . $store['id'] . ':' . (int)$f['first'],
                     'text' => 'Customers of "' . $store['name'] . '" cannot pay with Bitcoin right now, because ' . $why
                         . ' (' . (int)$f['count'] . ' failed attempts since ' . gmdate('Y-m-d H:i', (int)$f['first']) . ' UTC).'];
             }
+        }
+
+        // A mint skipped for new payments while another one takes them: the shop works,
+        // so no checkout failure is recorded, but it does not fix itself.
+        try {
+            require_once __DIR__ . '/invoice.php';
+            foreach (Invoice::skippedMintNotices() as $s) {
+                $why = $s['reason'] === 'demo'
+                    ? 'it says it is a test service whose money is not real'
+                    : 'it only offers a newer key type (keysets v3) that CashuPayServer does not support yet';
+                $problems[] = ['key' => 'skipped:' . $s['storeId'] . ':' . $s['mint'] . ':' . $s['since'],
+                    'text' => 'The ' . ($s['primary'] ? 'main' : 'backup') . ' mint ' . $s['mint'] . ' of "' . $s['store']
+                        . '" is being skipped because ' . $why . '; '
+                        . ($s['via'] !== null ? 'payments are going to ' . $s['via'] . ' instead.' : 'no other mint could take the payment.')
+                        . ' The dashboard says what to do.'];
+            }
+        } catch (Throwable $e) {
         }
 
         $stale = self::staleBackground();

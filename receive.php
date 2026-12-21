@@ -369,11 +369,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             // Refuse before claiming, with words the payer can act on (REL-06).
             throw new ReceiveRefusal('This shop cannot accept ecash payments at the moment. Your ecash has not been taken; please try again later or pay another way.');
         }
-        // New payments only: a mint that says its money is not real (NUT-06 demo) or
-        // offers this unit only on keysets v3. Refused before anything is claimed.
-        if (MintHelpers::walletProblem($wallet) !== null) {
-            throw new ReceiveRefusal('This shop cannot accept ecash from this mint at the moment. Your ecash has not been taken; please pay another way.');
-        }
         // Ecash on a keysets v3 keyset cannot be checked or swapped by this server: refuse
         // it before the request is bound to it or the mint is asked anything.
         foreach ($parsed->proofs as $proof) {
@@ -479,6 +474,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 error_log("CashuPayServer: payment request {$paymentRequest['id']}: sender did not add the mint fee "
                     . "({$net} of {$requested} {$unit} after fees); accepted");
             }
+        }
+
+        // New payments only: a mint that says its money is not real (NUT-06 demo) or
+        // offers this unit only on keysets v3. Checked after the request's claim, so a
+        // retry of a token already being handled is answered from what happened to it
+        // (above) rather than told it was not taken; a fresh claim is released by the
+        // error path below, as for any refusal.
+        if (MintHelpers::walletProblem($wallet) !== null) {
+            throw new ReceiveRefusal('This shop cannot accept ecash from this mint at the moment. Your ecash has not been taken; please pay another way.');
         }
 
         // Receive the token
