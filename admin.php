@@ -3842,6 +3842,8 @@ $isWp = Urls::isWordPress();
         .list-subtitle {
             font-size: 0.875rem;
             color: var(--text-secondary);
+            overflow: hidden;
+            text-overflow: ellipsis;
         }
 
         .list-amount {
@@ -3860,7 +3862,7 @@ $isWp = Urls::isWordPress();
         }
 
         .list-amount-status.settled { background: rgba(72, 187, 120, 0.2); color: var(--success); }
-        .list-amount-status.new { background: rgba(247, 147, 26, 0.2); color: var(--accent); }
+        .list-amount-status.new, .list-amount-status.processing { background: rgba(247, 147, 26, 0.2); color: var(--accent); }
         .list-amount-status.expired { background: rgba(229, 62, 62, 0.2); color: var(--error); }
 
         /* Forms */
@@ -4321,7 +4323,7 @@ $isWp = Urls::isWordPress();
                         <div class="card-title" id="diagnostics-title">Needs attention</div>
                         <button class="btn btn-secondary btn-sm" id="run-background-btn" type="button">Run once now</button>
                     </div>
-                    <div id="diagnostics-body"></div>
+                    <div class="card-body" id="diagnostics-body"></div>
                 </div>
 
                 <div class="card">
@@ -6197,9 +6199,11 @@ $isWp = Urls::isWordPress();
             container.innerHTML = invoices.map(inv => {
                 const statusClass = inv.status.toLowerCase();
                 const icon = inv.status === 'Settled' ? '✓' :
-                             inv.status === 'New' ? '⏳' : '✕';
+                             ['New', 'Processing'].includes(inv.status) ? '⏳' : '✕';
                 const date = new Date(inv.createdTime * 1000).toLocaleDateString();
-                const description = inv.metadata?.itemDesc || '';
+                // The shop's own words first: what was sold, else its order number, else our id
+                const orderId = inv.metadata?.orderId;
+                const description = inv.metadata?.itemDesc || (orderId ? `Order ${orderId}` : '');
 
                 return `
                     <div class="list-item">
@@ -6457,7 +6461,7 @@ $isWp = Urls::isWordPress();
 
             body.innerHTML = '';
             const list = document.createElement('ul');
-            list.style.cssText = 'margin: 0 0 0 1.1rem; line-height: 1.7;';
+            list.style.cssText = 'margin: 0 0 0 1.1rem; line-height: 1.7; overflow-wrap: anywhere;';
             items.forEach(text => {
                 const li = document.createElement('li');
                 li.textContent = text; // text node: these strings include server data
@@ -6528,7 +6532,7 @@ $isWp = Urls::isWordPress();
                 };
                 const when = t => new Date(t * 1000).toLocaleString();
                 const dlist = document.createElement('ul');
-                dlist.style.cssText = 'margin: 0 0 0 1.1rem; line-height: 1.7;';
+                dlist.style.cssText = 'margin: 0 0 0 1.1rem; line-height: 1.7; overflow-wrap: anywhere;';
                 undelivered.forEach(d => {
                     const li = document.createElement('li');
                     const what = d.orderId ? `Order ${d.orderId}` : `Payment ${d.invoiceId || d.deliveryId}`;
@@ -6561,7 +6565,7 @@ $isWp = Urls::isWordPress();
                 const button = document.createElement('button');
                 button.type = 'button';
                 button.className = 'btn btn-secondary btn-sm';
-                button.style.marginTop = '0.75rem';
+                button.style.margin = '0.75rem 0.5rem 0 0';
                 button.textContent = action.label;
                 button.addEventListener('click', action.run);
                 body.appendChild(button);
