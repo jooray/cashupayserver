@@ -296,7 +296,9 @@ class Database {
             return false;
         }
 
-        return strpos($dataDir, $docRoot) !== 0;
+        [$dataDir, $docRoot] = str_replace(DIRECTORY_SEPARATOR, '/', [$dataDir, $docRoot]); // Windows
+        // Whole folder names: /home/me/cashupay-data is next to /home/me/cashupay, not in it.
+        return !str_starts_with(rtrim($dataDir, '/') . '/', rtrim($docRoot, '/') . '/');
     }
 
     /**

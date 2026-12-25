@@ -73,6 +73,16 @@ check(inApp("echo Database::isDataDirOutsideWebroot() ? 'yes' : 'no';") === 'yes
 check(!file_exists("$app/data/cashupay.sqlite") && !file_exists("$app/data/sessions/sess_abc")
     && !file_exists("$app/data/setup-token-0123456789abcdef.txt"), 'the downloadable copies are gone');
 
+echo "A website folder named like the start of the data folder's name does not contain it\n";
+// e.g. ~/cashupay as the website and ~/cashupay-data next to it.
+$realWeb = $web;
+$web = "$home/cashupay";
+mkdir($web);
+check(inApp("echo Database::isDataDirOutsideWebroot() ? 'yes' : 'no';") === 'yes', 'a sibling folder is outside');
+$web = $home;
+check(inApp("echo Database::isDataDirOutsideWebroot() ? 'yes' : 'no';") === 'no', 'a folder really inside is still inside');
+$web = $realWeb;
+
 echo "It is never done twice, nor once a wallet exists\n";
 $again = json_decode(inApp('echo json_encode(Database::relocateOutsideWebroot());'), true);
 check(($again['ok'] ?? true) === false, 'a second move is refused');

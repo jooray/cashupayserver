@@ -783,7 +783,8 @@ function getDataDirHttpPath(): ?string {
     $dataDir = realpath(Database::getDataDir()) ?: Database::getDataDir();
     $docRoot = realpath($_SERVER['DOCUMENT_ROOT'] ?? '') ?: '';
 
-    if (empty($docRoot) || strpos($dataDir, $docRoot) !== 0) {
+    [$dataDir, $docRoot] = str_replace(DIRECTORY_SEPARATOR, '/', [$dataDir, $docRoot]); // Windows
+    if (empty($docRoot) || !str_starts_with(rtrim($dataDir, '/') . '/', rtrim($docRoot, '/') . '/')) {
         return null; // Data is outside document root - no HTTP path
     }
 
