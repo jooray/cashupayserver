@@ -520,12 +520,28 @@ class Auth {
     }
 
     /**
+     * What a key made by hand gets: everything a shop connection needs for its one
+     * store. Never `*`, which also allows deleting the store (and with it the wallet)
+     * and creating new ones; such a key pasted into a web page gave that to anyone.
+     */
+    public const SHOP_KEY_PERMISSIONS = [
+        'btcpay.store.canviewinvoices',
+        'btcpay.store.cancreateinvoice',
+        'btcpay.store.canviewstoresettings',
+        'btcpay.store.canmodifyinvoices',
+        'btcpay.store.webhooks.canmodifywebhooks',
+    ];
+
+    /** For a key that ends up where others can read it, such as a donation button. */
+    public const PAYMENT_ONLY_KEY_PERMISSIONS = ['btcpay.store.cancreateinvoice'];
+
+    /**
      * Create a new API key
      */
     public static function createApiKey(
         string $storeId,
         string $label = '',
-        array $permissions = ['*'],
+        array $permissions = self::SHOP_KEY_PERMISSIONS,
         ?string $applicationIdentifier = null,
         ?string $redirectHost = null
     ): array {

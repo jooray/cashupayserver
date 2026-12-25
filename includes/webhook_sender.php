@@ -517,6 +517,21 @@ class WebhookSender {
     }
 
     /**
+     * Payments the shop has not been told about. One payment raises several events,
+     * and an invoice nobody paid raises events too; neither may inflate the number.
+     */
+    public static function countUnreportedPayments(int $minAttempts = 1): int {
+        [$where, $params] = self::undeliveredWhere(null, $minAttempts);
+        return (int)(Database::fetchOne(
+            "SELECT COUNT(DISTINCT d.invoice_id) AS cnt FROM webhook_deliveries d
+               JOIN webhooks w ON w.id = d.webhook_id
+              WHERE $where AND d.event_type IN
+                    ('InvoiceReceivedPayment', 'InvoicePaymentSettled', 'InvoiceProcessing', 'InvoiceSettled')",
+            $params
+        )['cnt'] ?? 0);
+    }
+
+    /**
      * Events the shop has not acknowledged, newest first, for the redelivery view.
      *
      * Cancelled rows are not listed. `nextAttemptAt` is null once the outbox has given

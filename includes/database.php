@@ -25,7 +25,7 @@ use Cashu\Wallet;
 use Cashu\WalletStorage;
 
 class Database {
-    private const SCHEMA_VERSION = 14;
+    private const SCHEMA_VERSION = 15;
 
     /** Set when ensureCurrentSchema() failed, so callers can tell "broken" from "new". */
     private static ?string $migrationError = null;
@@ -880,6 +880,28 @@ HTACCESS;
                 // display only; invoice amounts and API responses never read it.
                 self::addColumnIfMissing($pdo, 'stores', 'display_currency', 'TEXT');
                 $pdo->exec('PRAGMA user_version = 14');
+            }
+            if ($version < 15) {
+                // Keys made in the admin held `*`, which includes deleting the store
+                // and creating stores over the API. Narrow them to what a shop uses
+                // (Auth::SHOP_KEY_PERMISSIONS, spelled out so this step never changes).
+                if (self::tableExists($pdo, 'api_keys')) {
+                    $narrowed = json_encode([
+                        'btcpay.store.canviewinvoices',
+                        'btcpay.store.cancreateinvoice',
+                        'btcpay.store.canviewstoresettings',
+                        'btcpay.store.canmodifyinvoices',
+                        'btcpay.store.webhooks.canmodifywebhooks',
+                    ]);
+                    $update = $pdo->prepare('UPDATE api_keys SET permissions = ? WHERE id = ?');
+                    foreach ($pdo->query('SELECT id, permissions FROM api_keys')->fetchAll(\PDO::FETCH_ASSOC) as $key) {
+                        $perms = json_decode((string)$key['permissions'], true);
+                        if (is_array($perms) && in_array('*', $perms, true)) {
+                            $update->execute([$narrowed, $key['id']]);
+                        }
+                    }
+                }
+                $pdo->exec('PRAGMA user_version = 15');
             }
             // The transaction was opened with exec('BEGIN IMMEDIATE'), which PDO's
             // internal transaction flag does not track before PHP 8.4 — commit()

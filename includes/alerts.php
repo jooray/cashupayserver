@@ -104,7 +104,7 @@ class Alerts {
 
         // Cancelled rows (the shop was reconnected or the webhook changed) are not owed.
         require_once __DIR__ . '/webhook_sender.php';
-        $failed = WebhookSender::countUndelivered(null, 5);
+        $failed = WebhookSender::countUnreportedPayments(5);
         if ($failed > 0) {
             $problems[] = ['key' => 'webhooks:' . intdiv(time(), 86400),
                 'text' => 'Your shop has not been told about ' . $failed . ' payment(s), so those orders may still show '

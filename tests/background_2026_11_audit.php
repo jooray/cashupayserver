@@ -173,6 +173,9 @@ check(WebhookSender::listUndelivered('s1')[0]['gaveUp'] === true
     && WebhookSender::listUndelivered('s1')[0]['nextAttemptAt'] === null, 'a row out of attempts shows as given up');
 check(count(array_filter(Alerts::problems(), fn($p) => str_starts_with($p['key'], 'webhooks:'))) === 1,
     'given up on: the alert is raised');
+Database::query("UPDATE webhook_deliveries SET event_type = 'InvoiceExpired' WHERE invoice_id = 'inv_refuse'");
+check(WebhookSender::countUnreportedPayments(5) === 0, 'an unpaid invoice is not a payment the shop missed');
+Database::query("UPDATE webhook_deliveries SET event_type = 'InvoiceSettled' WHERE invoice_id = 'inv_refuse'");
 check(count(array_filter(StoreSafety::deletionBlockers('s1'), fn($b) => str_contains($b, 'webhook event'))) === 1,
     'and deleting the store is blocked');
 WebhookSender::cancelPending('wh_refuse');

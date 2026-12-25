@@ -2182,7 +2182,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             try {
                 $storeId = (string)($_POST['store_id'] ?? '');
                 $label = (string)($_POST['label'] ?? 'API Key');
-                $apiKey = Auth::createApiKey($storeId, $label);
+                $apiKey = Auth::createApiKey($storeId, $label, ($_POST['access'] ?? '') === 'payments'
+                    ? Auth::PAYMENT_ONLY_KEY_PERMISSIONS
+                    : Auth::SHOP_KEY_PERMISSIONS);
                 echo json_encode($apiKey);
             } catch (Throwable $e) {
                 http_response_code(400);
@@ -6172,7 +6174,7 @@ $isWp = Urls::isWordPress();
                         <div class="list-icon" style="background: rgba(247, 147, 26, 0.2);">🔑</div>
                         <div class="list-content">
                             <div class="list-title">${escapeHtml(key.label || 'API Key')}</div>
-                            <div class="list-subtitle">ID: ${key.id.substring(0, 8)}...</div>
+                            <div class="list-subtitle">${apiKeyAccess(key)} · ID: ${key.id.substring(0, 8)}...</div>
                         </div>
                         <button class="btn btn-secondary" style="padding: 0.25rem 0.5rem; font-size: 0.75rem;" onclick="deleteApiKeyFromSettings('${key.id}')">Delete</button>
                     </div>
@@ -8514,7 +8516,7 @@ $isWp = Urls::isWordPress();
                     ${keys.length === 0 ? '<p style="color: var(--text-secondary);">No API keys yet</p>' :
                         keys.map(k => `
                             <div style="display: flex; justify-content: space-between; align-items: center; padding: 0.5rem 0; border-bottom: 1px solid var(--border);">
-                                <span>${escapeHtml(k.label) || 'API Key'}</span>
+                                <span>${escapeHtml(k.label) || 'API Key'} <small style="color: var(--text-secondary);">(${apiKeyAccess(k)})</small></span>
                                 ${k.label === 'Internal (Dashboard)' ? '' : `<button class="btn btn-danger" style="padding: 0.25rem 0.5rem; font-size: 0.75rem;"
                                         onclick="deleteApiKey('${k.id}', '${storeId}')">Delete</button>`}
                             </div>
@@ -8603,12 +8605,31 @@ $isWp = Urls::isWordPress();
             }
         }
 
+        function apiKeyAccess(key) {
+            let perms = [];
+            try { perms = JSON.parse(key.permissions) || []; } catch (e) {}
+            if (perms.includes('*')) return 'full access';
+            if (perms.length === 1 && perms[0].startsWith('btcpay.store.cancreateinvoice')) return 'can only ask for payments';
+            return 'shop connection';
+        }
+
         function createApiKey(storeId) {
             document.getElementById('modal-apikey-title').textContent = 'Create API Key';
             document.getElementById('modal-apikey-content').innerHTML = `
                 <div class="form-group">
                     <label class="form-label">Label (optional)</label>
                     <input type="text" class="form-input" id="apikey-label" placeholder="My API Key">
+                </div>
+                <div class="form-group">
+                    <label class="form-label" for="apikey-access">What is this key for?</label>
+                    <select class="form-input" id="apikey-access">
+                        <option value="shop">Connecting my shop</option>
+                        <option value="payments">A donation or payment button on a web page</option>
+                    </select>
+                    <p style="font-size: 0.8rem; color: var(--text-secondary); margin-top: 0.5rem;">
+                        Anyone who visits a web page can read a key placed in it. A button key can only
+                        ask for new payments. Never put a shop key in a web page.
+                    </p>
                 </div>
                 <button class="btn btn-full" onclick="submitCreateApiKey('${storeId}')">Create Key</button>
                 <button class="btn btn-secondary btn-full" style="margin-top: 0.5rem;" onclick="closeModal('modal-apikey')">Cancel</button>
@@ -8620,8 +8641,10 @@ $isWp = Urls::isWordPress();
         async function submitCreateApiKey(storeId) {
             const label = document.getElementById('apikey-label').value || 'API Key';
 
+            const access = document.getElementById('apikey-access').value;
+
             const response = await postWithCsrf(adminUrl,
-                `action=create_api_key&store_id=${storeId}&label=${encodeURIComponent(label)}`
+                `action=create_api_key&store_id=${storeId}&label=${encodeURIComponent(label)}&access=${access}`
             );
 
             const result = await response.json();

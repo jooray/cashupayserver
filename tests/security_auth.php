@@ -66,6 +66,9 @@ Database::insert('api_keys', [
 ]);
 check(!Auth::isInternalApiKey('key_lookalike'), 'a look-alike label is not the internal key');
 check(Auth::deleteApiKey('key_lookalike') === true, 'and can be deleted');
+$manual = Auth::createApiKey('store_a', 'by hand');
+check(!Auth::hasPermission($manual, 'btcpay.store.canmodifystoresettings') && !in_array('*', $manual['permissions'], true),
+    'a key made by hand cannot delete the store');
 $normal = Auth::createApiKey('store_a', 'WooCommerce', ['btcpay.store.cancreateinvoice']);
 check(Auth::deleteApiKey($normal['id']) === true, 'ordinary keys delete as before');
 
