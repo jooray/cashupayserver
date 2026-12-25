@@ -1892,7 +1892,7 @@ class Invoice {
         // PENDING reservation made a timed-out swap impossible to finish.)
         $wallet->swap(
             $inputs,
-            \Cashu\Wallet::splitAmount($total - $fee),
+            $wallet->splitForKeyset($total - $fee),
             [ProofState::UNSPENT, ProofState::EXPORTED]
         );
 

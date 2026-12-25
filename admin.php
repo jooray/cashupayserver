@@ -2749,9 +2749,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         if ($donationAmount > 0 && $balance >= $amount + $donationAmount + $fee) {
                             $keepAmount = $balance - $amount - $donationAmount - $fee;
 
-                            $exportAmounts = \Cashu\Wallet::splitAmount($amount);
-                            $donationAmounts = \Cashu\Wallet::splitAmount($donationAmount);
-                            $keepAmounts = $keepAmount > 0 ? \Cashu\Wallet::splitAmount($keepAmount) : [];
+                            $exportAmounts = $wallet->splitForKeyset($amount);
+                            $donationAmounts = $wallet->splitForKeyset($donationAmount);
+                            $keepAmounts = $wallet->splitForKeyset($keepAmount);
                             $allAmounts = array_merge($exportAmounts, $donationAmounts, $keepAmounts);
 
                             $newProofs = $wallet->swap($proofs, $allAmounts);
